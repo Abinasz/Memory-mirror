@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Memory Mirror Test</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root{
+      --glow:#f3d561;
+      --yellow:#f3d561;
+      --past:#a463f2;    
+      --present:#22ff88; 
+      --future:#1e90ff;  
+      --bg:#000;
+      --text:#f3d561;
+    }
+    body {
+      background: var(--bg);
+      font-family: "Segoe UI", sans-serif;
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      margin: 0;
+    }
+    .box {
+      width: 650px;
+      min-height: 280px;
+      padding: 25px;
+      border: 2px solid var(--glow);
+      border-radius: 12px;
+      text-align: center;
+      box-shadow: 0 0 24px var(--glow);
+      position: relative;
+      animation: breathe 3s ease-in-out infinite;
+      transition: border-color .25s, box-shadow .25s;
+    }
+    @keyframes breathe {
+      0%,100% { box-shadow: 0 0 22px var(--glow); }
+      50%     { box-shadow: 0 0 44px var(--glow); }
+    }
+    @keyframes errorFlash {
+      0%   { box-shadow: 0 0 26px red; }
+      100% { box-shadow: 0 0 22px var(--glow); }
+    }
+    .question {
+      font-size: 18px;
+      margin-bottom: 12px;
+      min-height: 48px;
+      font-weight: 600;
+    }
+    .input {
+      width: 92%;
+      padding: 10px;
+      border: none;
+      border-radius: 8px;
+      margin-bottom: 12px;
+      font-size: 16px;
+      text-align: center;
+      color: var(--text);
+      background: rgba(255,255,255,0.06);
+      outline: none;
+    }
+    .rating-options {
+      display: flex;
+      justify-content: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .rating-btn {
+      background: var(--yellow);
+      color: #111;
+      border: none;
+      border-radius: 4px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 700;
+      box-shadow: 0 0 6px var(--yellow);
+      transition: transform .12s;
+    }
+    .rating-btn:active { transform: translateY(1px); }
+    .next-btn {
+      position: absolute;
+      right: 15px;
+      bottom: 15px;
+      background: var(--yellow);
+      color: #111;
+      border: none;
+      border-radius: 0;
+      padding: 10px 18px;
+      cursor: pointer;
+      font-size: 16px;
+      font-weight: 700;
+      box-shadow: 0 0 10px var(--yellow);
+      transition: transform .12s;
+    }
+    .next-btn:active { transform: translateY(1px); }
+    canvas {
+      margin-top: 18px;
+      width: 100% !important;
+      max-height: 300px !important;
+      display:none;
+    }
+    .result {
+      margin-top: 10px;
+      font-size: 20px;
+      font-weight: 800;
+      color: var(--yellow);
+      text-align:center;
+      display:none;
+      text-shadow: 0 0 10px var(--yellow);
+    }
+  </style>
+</head>
+<body>
+  <div class="box" id="box">
+    <div id="question" class="question">Loading...</div>
+    <input id="answer" class="input" placeholder="Type your answer..."/>
+    <div id="ratingOptions" class="rating-options" style="display:none;"></div>
+    <button id="nextBtn" class="next-btn">Next</button>
+
+    <canvas id="graph"></canvas>
+    <div id="result" class="result"></div>
+  </div>
+
+  <audio id="errorSound" src="https://www.soundjay.com/buttons/sounds/beep-10.mp3"></audio>
+
+<script>
+const questions = {
+  past: [
+    "What major global🌍 or national event do you remember from childhood? How did you hear about it?",
+    "What was a game🎮, movie🎬, or ad campaign 📺 you remember clearly from your early years?"
+  ],
+  present: [
+    "What was the most emotionally intense moment🫠 you had in the past 3 days?",
+    "What song🎶 did you last listen🎧 to in full — and what were you doing?"
+  ],
+  future: [
+    "Describe a very specific achievement🥇 or moment you see yourself living in 5 years.",
+    "What’s a difficult thing you believe you'll overcome in the next year?🤺"
+  ]
+};
+const ratingQs = {
+  past:    "Rate your past clarity (1-10)",
+  present: "Rate your present clarity (1-10)",
+  future:  "Rate your future clarity (1-10)"
+};
+const flow = [];
+for (const key of ["past","present","future"]) {
+  flow.push({type:"memory", timeline:key, text:questions[key][0]});
+  flow.push({type:"memory", timeline:key, text:questions[key][1]});
+  flow.push({type:"rating", timeline:key, text:ratingQs[key]});
+}
+const box       = document.getElementById("box");
+const qEl       = document.getElementById("question");
+const ansEl     = document.getElementById("answer");
+const ratingDiv = document.getElementById("ratingOptions");
+const nextBtn   = document.getElementById("nextBtn");
+const graphEl   = document.getElementById("graph");
+const resultEl  = document.getElementById("result");
+const errorSound= document.getElementById("errorSound");
+
+let step = 0;
+const ratings = { past:0, present:0, future:0 };
+const quality = { past:[], present:[], future:[] };
+
+function setGlow(varName){
+  const val = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
+  box.style.setProperty('--glow', val);
+  box.style.borderColor = val;
+}
+function analyzeAnswer(text){
+  const t = (text||"").trim().toLowerCase();
+  if (!t) return {valid:false, score:0};
+  if (/(.)\1{4,}/.test(t)) return {valid:false, score:0};
+  const tokens = t.split(/\s+/).map(w=>w.replace(/[^a-z]/g,"")).filter(Boolean);
+  let validCount = tokens.length;
+  const valid = validCount >= 4;
+  const score = Math.min(validCount/10, 1);
+  return {valid, score};
+}
+function weightedRating(base, qScores){
+  const q = qScores.length ? (qScores.reduce((a,b)=>a+b,0)/qScores.length) : 0;
+  return Math.max(0, Math.min(10, Math.round(base * (0.6 + 0.4*q))));
+}
+
+function renderStep(){
+  if (step >= flow.length) return showGraph();
+  const {type, timeline, text} = flow[step];
+  if (type==="memory"){
+    if (timeline==="past"){ setGlow('--past'); qEl.style.color="var(--past)"; }
+    if (timeline==="present"){ setGlow('--present'); qEl.style.color="var(--present)"; }
+    if (timeline==="future"){ setGlow('--future'); qEl.style.color="var(--future)"; }
+    ansEl.style.display = "inline-block";
+    ratingDiv.style.display = "none";
+  } else {
+    setGlow('--yellow');
+    qEl.style.color="var(--yellow)";
+    ansEl.style.display = "none";
+    ratingDiv.style.display = "flex";
+    ratingDiv.innerHTML = "";
+    for(let i=1;i<=10;i++){
+      const b = document.createElement("button");
+      b.textContent=i;
+      b.className="rating-btn";
+      b.onclick=()=>{
+        ratings[timeline]=i;
+        step++;
+        renderStep();
+      }
+      ratingDiv.appendChild(b);
+    }
+  }
+  qEl.textContent = text;
+  ansEl.value = "";
+  nextBtn.style.display = type==="memory" ? "inline-block" : "none";
+  graphEl.style.display = "none";
+  resultEl.style.display = "none";
+}
+ansEl.addEventListener("keydown", (e)=>{
+  if (e.key === "Enter") {
+    e.preventDefault();
+    nextBtn.click();
+  }
+});
+nextBtn.addEventListener("click", () => {
+  const node = flow[step];
+  const val  = (ansEl.value||"").trim();
+  if (node.type==="memory"){
+    const {valid, score} = analyzeAnswer(val);
+    if (!valid){
+      box.style.animation = "errorFlash .45s";
+      errorSound.currentTime = 0;
+      errorSound.play();
+      setTimeout(()=>{ box.style.animation = "breathe 3s ease-in-out infinite"; }, 460);
+      return;
+    }
+    quality[node.timeline].push(score);
+    step++;
+    renderStep();
+  }
+});
+
+function showGraph(){
+  qEl.style.display = "none";
+  ansEl.style.display = "none";
+  ratingDiv.style.display = "none";
+  nextBtn.style.display = "none";
+
+  const finalPast    = weightedRating(ratings.past,    quality.past);
+  const finalPresent = weightedRating(ratings.present, quality.present);
+  const finalFuture  = weightedRating(ratings.future,  quality.future);
+
+  setGlow('--yellow');
+
+  graphEl.style.display = "block";
+  resultEl.style.display = "block";
+
+  const dataVals = [finalPast, finalPresent, finalFuture];
+  const labels   = ["Past","Present","Future"];
+  const colors   = ["#a463f2","#22ff88","#1e90ff"];
+  const ctx = graphEl.getContext("2d");
+
+  const peakIndex = dataVals.indexOf(Math.max(...dataVals));
+  const borderWidths = dataVals.map((_,i)=> i===peakIndex ? 4 : 1);
+
+  new Chart(ctx, {
+    type: "bar",
+    data: {
+      labels,
+      datasets: [{
+        data: dataVals,
+        backgroundColor: colors,
+        borderColor: colors,
+        borderWidth: borderWidths,
+        borderRadius: 0,
+        maxBarThickness: 40,
+        barPercentage: 0.5,
+        categoryPercentage: 0.5
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: {
+          ticks: { color: "#f3d561", font: { weight: '600' } },
+          grid: { display: false }
+        },
+        y: {
+          beginAtZero: true,
+          max: 10,
+          ticks: { color: "#f3d561" },
+          grid: { color: "rgba(243,213,97,0.15)" }
+        }
+      }
+    }
+  });
+
+  const peakWord = labels[peakIndex];
+  resultEl.textContent = `Your strongest memory line is: ${peakWord}✨`;
+}
+renderStep();
+</script>
+</body>
+</html>
